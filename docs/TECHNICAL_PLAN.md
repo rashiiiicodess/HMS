@@ -150,7 +150,7 @@ flowchart LR
      - `email:appointment_reminder_24h` (scheduled at `slot_start - 24h`)
      - `email:appointment_rescheduled` (immediate)
      - `email:appointment_cancelled` (immediate, with doctor reason)
-     - `email:prescription_ready` (immediate after consultation `COMPLETED`)
+     - `email:prescription_ready` (immediate after consultation `COMPLETED` — notice only, no medical details or PDF)
      - `pharmacy:low_stock_digest` (cron: daily)
      - `appointments:eod_no_show_cleanup` (cron: end of clinic day in hospital timezone)
    - Every email worker passes `outbox_event_id` to **Resend as the `Idempotency-Key` header**, preventing duplicate emails even if a worker crashes after sending but before acknowledging completion.
@@ -213,7 +213,7 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 | `GET` | `/doctors` | Any active user | List doctors (filterable by `department_id`, active only) |
 | `POST` | `/admin/doctors/:id/schedules` | `ADMIN` | Lock doctor row (`FOR UPDATE`), configure shift window (`start_time`, `end_time`, `slot_duration_min`, `buffer_min`, `walk_in_buffer`) |
 | `PATCH` | `/admin/doctors/:id/schedules/:scheduleId` | `ADMIN` | Lock the doctor row, and reject the change if future bookings fall outside the new hours. Booking also verifies the slot is in the future and within the schedule. |
-| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`), add leave range; cancel affected `BOOKED` appointments. If any patient is `LATE`, `CHECKED_IN` or `IN_VITALS`, return them to reception for reassignment or cancellation before the leave is saved. |
+| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`). Cancel affected `BOOKED` appointments. If any patient is `LATE`, `CHECKED_IN` or `IN_VITALS`, reject the leave until reception resolves them (cancel and rebook in v1). |
 | `GET` | `/doctors/:id/availability?date=YYYY-MM-DD` | Any active user | Returns computed capacity slots (free/booked/blocked) in hospital timezone |
 
 ### 5.5 Patient Registration & Demographics
@@ -232,13 +232,13 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 ### 5.6 Appointment Lifecycle
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/appointments` | `PATIENT`, `RECEPTIONIST`, `ADMIN` | Book slot (**requires `Idempotency-Key`**); locks doctor row, checks `slot_start > NOW()`, validates inside active shift schedule & outside leave, inserts appointment + outbox events |
+| `POST` | `/appointments` | `PATIENT`, `RECEPTIONIST`, `ADMIN` | Book slot (**requires `Idempotency-Key`**); patients up to **7 days ahead**; walk-in buffer slots **reception-only**; locks doctor row, checks future/shift/leave, inserts appointment + outbox events |
 | `GET` | `/appointments` | Role-scoped | List appointments (`PATIENT`: own; `DOCTOR`: own; `RECEPTIONIST`/`ADMIN`: all with filters) |
 | `GET` | `/appointments/:id` | Role-scoped | Fetch single appointment detail (ownership checked) |
-| `POST` | `/appointments/:id/reschedule` | `PATIENT` (own), `RECEPTIONIST`, `ADMIN` | Locks doctor row, checks future/schedule/leave, atomically moves slot; writes reschedule outbox event & invalidates old 24h reminder |
-| `POST` | `/appointments/:id/check-in` | `RECEPTIONIST`, `ADMIN` | Check in patient (`CHECKED_IN` or `LATE` based on grace window), atomically assigns daily queue token, writes SSE outbox event |
-| `POST` | `/appointments/:id/cancel` | `PATIENT` (own), `RECEPTIONIST`, `ADMIN` | Cancel appointment (`CANCELLED_BY_PATIENT`); frees slot & writes SSE outbox event |
-| `POST` | `/appointments/:id/doctor-cancel` | `DOCTOR` (own), `ADMIN` | Cancel with required `cancellation_reason` (`CANCELLED_BY_DOCTOR`), frees slot, writes cancellation email + SSE outbox events |
+| `POST` | `/appointments/:id/reschedule` | `PATIENT` (own, ≥1h before slot), `RECEPTIONIST`, `ADMIN` | Locks doctor row, checks future/schedule/leave, atomically moves slot; writes reschedule outbox event & invalidates old 24h reminder |
+| `POST` | `/appointments/:id/check-in` | `RECEPTIONIST`, `ADMIN` | Check in patient (`CHECKED_IN` or `LATE` based on **15-min** grace window), atomically assigns daily queue token, writes SSE outbox event |
+| `POST` | `/appointments/:id/cancel` | `PATIENT` (own, ≥1h before slot), `RECEPTIONIST`, `ADMIN` | Cancel appointment (`CANCELLED_BY_PATIENT`); frees slot & writes SSE outbox event |
+| `POST` | `/appointments/:id/doctor-cancel` | `DOCTOR` (own, before consultation), `ADMIN` | Cancel from `BOOKED`/`LATE`/`CHECKED_IN`/`IN_VITALS`/`READY_FOR_DOCTOR` with required `cancellation_reason` (`CANCELLED_BY_DOCTOR`), frees slot, writes cancellation email + SSE outbox events |
 | `GET` | `/queue/live` | `ADMIN`, `RECEPTIONIST`, `NURSE`, `DOCTOR` | Snapshot of today's live OPD queue per doctor |
 | `GET` | `/stream/queue` | `ADMIN`, `RECEPTIONIST`, `NURSE`, `DOCTOR` | **SSE stream** of real-time queue & status events from Redis Pub/Sub (no replay; client must re-fetch `GET /queue/live` on every connect/reconnect) |
 
@@ -251,7 +251,7 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 | `POST` | `/appointments/:id/ready-for-doctor` | `NURSE` | Transitions `IN_VITALS` → `READY_FOR_DOCTOR` (requires vitals recorded) & broadcasts SSE outbox event |
 | `POST` | `/appointments/:id/start-consultation` | `DOCTOR` (own) | Transitions `READY_FOR_DOCTOR` → `IN_CONSULTATION` |
 | `POST` | `/appointments/:id/complete` | `DOCTOR` (own) | Saves consultation notes, symptoms, diagnosis, follow-up & digital prescription in one DB transaction; locks record, moves to `COMPLETED`, & writes post-visit Rx email outbox event |
-| `POST` | `/consultations/:id/addendums` | `DOCTOR` (author) | Append immutable correction/note after consultation completion (audited) |
+| `POST` | `/consultations/:id/addendums` | `DOCTOR` (author) | Append immutable plain-text correction/note after consultation completion (audited) |
 
 ### 5.8 Pharmacy & Batch Inventory
 | Method | Endpoint | Access | Purpose |
@@ -360,7 +360,7 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 
 ### Challenge 11: Timezone Accuracy & Walk-In Clerk Linking
 - **Timezone:** Store all timestamps as UTC `TIMESTAMPTZ`; compute shift slots and `queue_date` using `time.LoadLocation(cfg.HospitalTimezone)` (e.g., `Asia/Kolkata`).
-- **Walk-in linking:** `patients.clerk_user_id` is nullable & unique. On Clerk `user.created`, match verified email/phone against unlinked walk-in rows and attach `clerk_user_id` atomically without splitting history.
+- **Walk-in linking:** `patients.clerk_user_id` is nullable & unique. **Never auto-link by phone number alone** (families often share numbers). On Clerk `user.created`, auto-link only on a verified email match; otherwise flag for explicit receptionist confirmation.
 
 ---
 
