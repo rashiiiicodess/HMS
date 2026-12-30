@@ -144,7 +144,7 @@ flowchart LR
    - Schema changes are strictly managed via versioned `tern` migrations.
 
 4. **Transactional Outbox Relay & Async Workers (`internal/outbox/` + `internal/lib/job/`):**
-   - The **Outbox Relay** polls `outbox_events` where `status = 'PENDING'` using `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches each event to **Asynq** (for background jobs) or **Redis Pub/Sub** (for SSE live queue updates), and marks it `PUBLISHED`.
+   - A **basic Outbox Relay** is built in **Milestone 1** so events are continuously drained from day one (no stale backlog). It polls `outbox_events` where `status = 'PENDING'` using `SELECT ... FOR UPDATE SKIP LOCKED`, dispatches each event to **Asynq** using `asynq.TaskID(event.ID.String())` (deduplicating relay retries) or **Redis Pub/Sub**, and marks it `PUBLISHED`.
    - **Asynq** workers backed by Redis process non-blocking side effects and scheduled jobs:
      - `email:appointment_booked` (immediate)
      - `email:appointment_reminder_24h` (scheduled at `slot_start - 24h`)
@@ -153,6 +153,7 @@ flowchart LR
      - `email:prescription_ready` (immediate after consultation `COMPLETED`)
      - `pharmacy:low_stock_digest` (cron: daily)
      - `appointments:eod_no_show_cleanup` (cron: end of clinic day in hospital timezone)
+   - Every email worker passes `outbox_event_id` to **Resend as the `Idempotency-Key` header**, preventing duplicate emails even if a worker crashes after sending but before acknowledging completion.
    - Configured with exponential backoff retries, timeouts, and dead-letter visibility.
 
 ---
@@ -210,9 +211,9 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/doctors` | Any active user | List doctors (filterable by `department_id`, active only) |
-| `POST` | `/admin/doctors/:id/schedules` | `ADMIN` | Configure shift window (`start_time`, `end_time`, `slot_duration_min`, `buffer_min`, `walk_in_buffer`) |
-| `PATCH` | `/admin/doctors/:id/schedules/:scheduleId` | `ADMIN` | Update doctor shift rules |
-| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`), add leave range, and atomically cancel overlapping `BOOKED` appointments via outbox |
+| `POST` | `/admin/doctors/:id/schedules` | `ADMIN` | Lock doctor row (`FOR UPDATE`), configure shift window (`start_time`, `end_time`, `slot_duration_min`, `buffer_min`, `walk_in_buffer`) |
+| `PATCH` | `/admin/doctors/:id/schedules/:scheduleId` | `ADMIN` | Lock doctor row (`FOR UPDATE`); reject with `409 Conflict` if existing active bookings fall outside the new hours (must be explicitly cancelled/rescheduled first) |
+| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`), add leave range; auto-cancel overlapping `BOOKED` appointments via outbox, flag arrived `LATE`/`CHECKED_IN`/`IN_VITALS` patients for reception reassignment, allow `IN_CONSULTATION` to finish |
 | `GET` | `/doctors/:id/availability?date=YYYY-MM-DD` | Any active user | Returns computed capacity slots (free/booked/blocked) in hospital timezone |
 
 ### 5.5 Patient Registration & Demographics
@@ -223,7 +224,7 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 | `GET` | `/patients/me` | `PATIENT` | View own profile, allergies, and visit summary |
 | `PATCH` | `/patients/me` | `PATIENT` | Update own contact/emergency details & allergies (optimistic lock `version`) |
 | `PATCH` | `/patients/:id` | `ADMIN`, `RECEPTIONIST` | Update patient demographics (optimistic lock `version`) |
-| `GET` | `/patients/:id/history` | `DOCTOR` (assigned only) | Full past visits, diagnoses & prescriptions **only if doctor has an active or prior appointment/consultation with this patient** (`403` for unrelated doctors, `NURSE`, and `ADMIN`); audited read |
+| `GET` | `/patients/:id/history` | `DOCTOR` (assigned only) | Full past visits, diagnoses & prescriptions **only if doctor has a current or completed visit with this patient** (`status IN ('CHECKED_IN','LATE','IN_VITALS','READY_FOR_DOCTOR','IN_CONSULTATION','COMPLETED')` — excludes cancelled/no-show bookings; `403` for unrelated doctors, `NURSE`, and `ADMIN`); audited read |
 | `GET` | `/patients/me/history` | `PATIENT` | Read-only view of own vitals, diagnoses, visits & prescriptions |
 
 > **Clinical History Access Policy:** `ADMIN` does **not** have routine access to raw patient medical history (`GET /patients/:id/history` returns `403 Forbidden`). Admins monitor operational stats and `audit_logs` only, enforcing least-privilege healthcare privacy. Any future break-glass compliance access must be implemented as a separate, explicitly justified, heavily audited endpoint.
@@ -231,15 +232,15 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 ### 5.6 Appointment Lifecycle
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/appointments` | `PATIENT`, `RECEPTIONIST`, `ADMIN` | Book slot (**requires `Idempotency-Key`**); locks doctor row, checks leave, inserts appointment + outbox events |
+| `POST` | `/appointments` | `PATIENT`, `RECEPTIONIST`, `ADMIN` | Book slot (**requires `Idempotency-Key`**); locks doctor row, checks `slot_start > NOW()`, validates inside active shift schedule & outside leave, inserts appointment + outbox events |
 | `GET` | `/appointments` | Role-scoped | List appointments (`PATIENT`: own; `DOCTOR`: own; `RECEPTIONIST`/`ADMIN`: all with filters) |
 | `GET` | `/appointments/:id` | Role-scoped | Fetch single appointment detail (ownership checked) |
-| `POST` | `/appointments/:id/reschedule` | `PATIENT` (own), `RECEPTIONIST`, `ADMIN` | Locks doctor row, checks leave, atomically moves slot; writes reschedule outbox event & invalidates old 24h reminder |
+| `POST` | `/appointments/:id/reschedule` | `PATIENT` (own), `RECEPTIONIST`, `ADMIN` | Locks doctor row, checks future/schedule/leave, atomically moves slot; writes reschedule outbox event & invalidates old 24h reminder |
 | `POST` | `/appointments/:id/check-in` | `RECEPTIONIST`, `ADMIN` | Check in patient (`CHECKED_IN` or `LATE` based on grace window), atomically assigns daily queue token, writes SSE outbox event |
 | `POST` | `/appointments/:id/cancel` | `PATIENT` (own), `RECEPTIONIST`, `ADMIN` | Cancel appointment (`CANCELLED_BY_PATIENT`); frees slot & writes SSE outbox event |
 | `POST` | `/appointments/:id/doctor-cancel` | `DOCTOR` (own), `ADMIN` | Cancel with required `cancellation_reason` (`CANCELLED_BY_DOCTOR`), frees slot, writes cancellation email + SSE outbox events |
 | `GET` | `/queue/live` | `ADMIN`, `RECEPTIONIST`, `NURSE`, `DOCTOR` | Snapshot of today's live OPD queue per doctor |
-| `GET` | `/stream/queue` | `ADMIN`, `RECEPTIONIST`, `NURSE`, `DOCTOR` | **SSE stream** of real-time queue & status events from Redis Pub/Sub |
+| `GET` | `/stream/queue` | `ADMIN`, `RECEPTIONIST`, `NURSE`, `DOCTOR` | **SSE stream** of real-time queue & status events from Redis Pub/Sub (no replay; client must re-fetch `GET /queue/live` on every connect/reconnect) |
 
 ### 5.7 Clinical — Vitals, Consultations & Prescriptions
 | Method | Endpoint | Access | Purpose |
@@ -287,42 +288,52 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
   ```
   `sqlerr` maps SQLSTATE `23P01` (`exclusion_violation`) to `409 Conflict` with the next available slot. Only `CANCELLED_BY_PATIENT`, `CANCELLED_BY_DOCTOR`, and `NO_SHOW` release the time range.
 
-### Challenge 2: Lost Emails / Queue Events After DB Commit (Transactional Outbox)
-- **Problem:** If the Go server crashes (or Redis briefly drops) between PostgreSQL `COMMIT` and calling Asynq, booking confirmations, 24h reminders, or prescription emails are silently lost forever.
-- **Solution:** Implement the **Transactional Outbox Pattern**:
-  - Create an `outbox_events` table (`id`, `event_type`, `payload` JSONB, `status` [`PENDING`/`PUBLISHED`/`FAILED`], `attempts`, `available_at`, `created_at`, `published_at`).
+### Challenge 2: Lost or Duplicate Emails After DB Commit (Transactional Outbox + End-to-End Idempotency)
+- **Problem:** If the Go server crashes (or Redis briefly drops) between PostgreSQL `COMMIT` and calling Asynq, emails are lost. Conversely, if the relay/worker crashes *after* sending an email or enqueueing a task but before marking it done, retries can send **duplicate** emails.
+- **Solution:** Implement the **Transactional Outbox Pattern** (with the basic relay built in **Milestone 1**, not deferred to Milestone 4):
+  - `outbox_events` table (`id` UUID, `event_type`, `payload` JSONB, `status` [`PENDING`/`PUBLISHED`/`FAILED`], `attempts`, `available_at`, `created_at`, `published_at`).
   - Inside the **exact same Postgres transaction** as the business write, insert the corresponding `outbox_events` row.
-  - A background **Outbox Relay Worker** (`internal/outbox`) polls `PENDING` rows with `SELECT ... FROM outbox_events WHERE status = 'PENDING' AND available_at <= NOW() ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED`, dispatches them to **Asynq** / **Redis Pub/Sub**, and marks them `PUBLISHED`.
-  - Delivery is guaranteed **at-least-once**; downstream handlers remain idempotent.
+  - The **Outbox Relay Worker** (`internal/outbox`) polls `PENDING` rows with `FOR UPDATE SKIP LOCKED`, enqueues to **Asynq** using **`asynq.TaskID(event.ID.String())`** (deduplicating relay retries), or publishes to **Redis Pub/Sub**, and marks the row `PUBLISHED`.
+  - Every email worker passes `outbox_event_id` to **Resend as the `Idempotency-Key` header**, guaranteeing no duplicate email is sent even if the worker crashes after Resend accepts the request.
 
-### Challenge 3: Leave vs. Booking Collision
-- **Problem:** A patient books `14:00–14:15` at the exact same moment an Admin adds doctor leave for `13:00–16:00`, letting the booking slip inside the leave window.
-- **Solution:** **Serialize both operations on the doctor's row** inside their PostgreSQL transactions:
+### Challenge 3: Leave, Schedule Edits & Booking Collisions
+- **Problem:** A patient books `14:00–14:15` while an Admin adds leave (`13:00–16:00`) or shrinks the shift window (`11:00–13:00`), or a booking lands in the past / outside shift hours.
+- **Solution:** **Serialize booking, reschedule, schedule edits, and leave creation on the doctor's row** inside their PostgreSQL transactions:
   ```sql
   SELECT user_id FROM doctor_profiles WHERE user_id = $1 FOR UPDATE;
   ```
-  - **Booking / Reschedule:** Locks doctor row → checks no overlapping `doctor_leaves` row exists → inserts/updates appointment.
-  - **Add Leave:** Locks doctor row → inserts `doctor_leaves` row → finds and cancels any overlapping `BOOKED` appointments + writes cancellation outbox events.
-  Because both acquire the same row lock first, they can never interleave.
+  - **Booking / Reschedule:** Locks doctor row → validates `slot_start > NOW()`, slot falls inside an active `doctor_schedules` shift (in hospital timezone), and no overlapping `doctor_leaves` row exists → inserts/updates appointment.
+  - **Schedule Edit (`PATCH /schedules/:scheduleId`):** Locks doctor row → checks whether any active future appointments fall outside the new shift hours; if so, **rejects with `409 Conflict`** returning the affected appointment IDs so Admin handles them explicitly before shrinking hours.
+  - **Add Leave (including same-day leave):** Locks doctor row → inserts `doctor_leaves` row → handles overlapping appointments by status:
+    - `BOOKED`: atomically cancelled (`CANCELLED_BY_DOCTOR`) + cancellation email outbox event.
+    - `LATE`, `CHECKED_IN`, `IN_VITALS`: **not silently cancelled** — flagged with `needs_reassignment = true` and broadcast via SSE so Receptionist can reassign them to another doctor in the same department (or cancel after speaking with them).
+    - `IN_CONSULTATION`: left untouched so the doctor finishes the active visit.
 
-### Challenge 4: Double Dispensing & Negative Pharmacy Stock
-- **Problem:** Two different pharmacists using **different `Idempotency-Key`s** dispense the same prescription simultaneously, double-issuing tablets or driving stock negative.
-- **Solution:** Enforce strict **lock ordering** inside a single PostgreSQL transaction (idempotency keys only protect retries of the *same* request, not two pharmacists racing):
+### Challenge 4: Double Dispensing, Negative Stock & Lock-Order Deadlocks
+- **Problem:** Two different pharmacists using **different `Idempotency-Key`s** dispense the same prescription simultaneously—or two prescriptions listing the same medicines in opposite order (`[A, B]` vs `[B, A]`) lock batches in opposite order and **deadlock**.
+- **Solution:** Enforce strict **global lock ordering** inside a single PostgreSQL transaction:
   1. Lock the prescription row: `SELECT id, status FROM prescriptions WHERE id = $1 FOR UPDATE;`
      - Reject with `409 Conflict` if `status IN ('DISPENSED', 'FULFILLED_EXTERNALLY')`.
-  2. Lock the requested prescription items: `SELECT id, medicine_id, prescribed_qty, dispensed_qty FROM prescription_items WHERE prescription_id = $1 ORDER BY id FOR UPDATE;`
+  2. Lock the requested prescription items sorted by **`medicine_id ASC, id ASC`**:
+     ```sql
+     SELECT id, medicine_id, prescribed_qty, dispensed_qty
+     FROM prescription_items
+     WHERE prescription_id = $1
+     ORDER BY medicine_id ASC, id ASC
+     FOR UPDATE;
+     ```
      - Verify `dispensed_qty + requested_qty <= prescribed_qty` (backed by DB `CHECK (dispensed_qty <= prescribed_qty)`).
-  3. Lock active non-expired batches in **FEFO** order:
+  3. Lock active non-expired batches sorted deterministically by **`expiry_date ASC, id ASC`** (FEFO + deadlock-free tie-breaker):
      ```sql
      SELECT id, quantity, expiry_date
      FROM medicine_batches
      WHERE medicine_id = $1 AND quantity > 0 AND expiry_date > CURRENT_DATE
-     ORDER BY expiry_date ASC
+     ORDER BY expiry_date ASC, id ASC
      FOR UPDATE;
      ```
      - Deduct quantities (backed by DB `CHECK (quantity >= 0)`).
   4. Insert `dispense_records`, update `dispensed_qty`, update prescription status (`PARTIALLY_DISPENSED` or `DISPENSED`), and write `audit_logs`.
-  Consistent lock ordering (`prescriptions` → `prescription_items` → `medicine_batches`) prevents deadlocks.
+  Sorting items by `medicine_id ASC, id ASC` and batches by `expiry_date ASC, id ASC` guarantees a single global lock order across all concurrent transactions.
 
 ### Challenge 5: Duplicate Requests on Retries / Double-Clicks
 - **Problem:** Flaky networks or double-clicks trigger duplicate `POST /appointments` or duplicate `POST /pharmacy/dispense` calls.
@@ -341,12 +352,16 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 - **Solution:** Every protected request checks `users.status = 'ACTIVE'` (backed by Postgres or a short-TTL Redis cache key invalidated immediately on deactivation). Authored clinical records and audit logs remain permanently intact.
 
 ### Challenge 9: Strict Clinical Privacy (`NURSE`, `ADMIN`, Unrelated `DOCTOR`)
-- **Problem:** Over-broad endpoints expose patient history to nurses, admins, or doctors who aren't treating that patient.
+- **Problem:** Over-broad endpoints expose patient history to nurses, admins, or doctors who aren't treating that patient (or had only a cancelled/no-show booking).
 - **Solution:** Defense-in-depth:
-  - `GET /patients/:id/history` allows `DOCTOR` **only when an active or prior appointment/consultation links `doctor_id` and `patient_id`** (`403` otherwise, and `403` for `NURSE` and `ADMIN`).
+  - `GET /patients/:id/history` allows `DOCTOR` **only when a current or completed visit links `doctor_id` and `patient_id`** (`status IN ('CHECKED_IN','LATE','IN_VITALS','READY_FOR_DOCTOR','IN_CONSULTATION','COMPLETED')` — excludes `BOOKED` future-only, `CANCELLED_*`, and `NO_SHOW`; `403` otherwise, and `403` for `NURSE` and `ADMIN`).
   - `GET /triage/queue` serializes a dedicated `TriagePatientDTO` that never includes past diagnoses, notes, or prescriptions.
 
-### Challenge 10: Timezone Accuracy & Walk-In Clerk Linking
+### Challenge 10: Missed SSE Live Updates on Reconnect
+- **Problem:** Redis Pub/Sub is fire-and-forget and does not replay messages missed during a network drop or tab sleep.
+- **Solution:** Follow the **snapshot-then-stream** pattern: whenever a client connects or reconnects to `GET /stream/queue`, it immediately reloads `GET /queue/live` to reconcile state before consuming incremental SSE events.
+
+### Challenge 11: Timezone Accuracy & Walk-In Clerk Linking
 - **Timezone:** Store all timestamps as UTC `TIMESTAMPTZ`; compute shift slots and `queue_date` using `time.LoadLocation(cfg.HospitalTimezone)` (e.g., `Asia/Kolkata`).
 - **Walk-in linking:** `patients.clerk_user_id` is nullable & unique. On Clerk `user.created`, match verified email/phone against unlinked walk-in rows and attach `clerk_user_id` atomically without splitting history.
 
@@ -356,10 +371,10 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 
 | Milestone | Scope | Exit Criteria |
 | :--- | :--- | :--- |
-| **Milestone 1: Auth, Schedules & Booking** | `tern` migrations (`btree_gist`, `outbox_events`, `users`, `departments`, `doctor_profiles`, `doctor_schedules`, `doctor_leaves`, `patients`, `appointments`, `doctor_daily_counters`), `sqlc.yaml`, Clerk + RBAC + active-status check, Admin staff/departments, Doctor schedules/leaves, Walk-in & self-booking, **exclusion constraint**, **doctor row lock**, idempotency keys, check-in tokens, doctor cancellation. | Overlapping booking & leave-vs-booking concurrency tests pass under `go test -race`. |
-| **Milestone 2: Clinical Records** | `vitals`, `consultations`, `consultation_addendums`, `prescriptions`, `prescription_items`. Nurse `TriagePatientDTO`, `start-vitals`, optimistic-locked vitals, `ready-for-doctor`, Doctor assigned-only history check, consultation completion (locks record & writes Rx outbox event). | Nurse `403`, unrelated doctor `403`, and `ADMIN` `403` history privacy tests pass. |
-| **Milestone 3: Pharmacy & Batch Inventory** | `medicines`, `medicine_batches`, `dispense_records`. Catalog CRUD, batch restocking, `expiry_date` & `reorder_level` alerts, decoupled `mark-external`, **locked prescription → items → FEFO batch dispensing**. | Parallel different-idempotency-key double-dispensing test passes (`stock >= 0`, `dispensed_qty <= prescribed_qty`). |
-| **Milestone 4: Outbox Delivery, Live Updates & Hardening** | Outbox relay worker (`FOR UPDATE SKIP LOCKED`), Asynq emails (booking, 24h reminder, reschedule, doctor cancel, post-visit Rx, daily low-stock digest, EOD `NO_SHOW` cleanup), Redis Pub/Sub + **SSE live queue**, `audit_logs` query API, full Testcontainers `-race` suite, `k6` load testing. | Stale-reminder & outbox-crash tests pass; `k6` `p50`/`p95`/`p99` benchmarks documented in `README.md`. |
+| **Milestone 1: Auth, Schedules, Booking & Basic Outbox Relay** | `tern` migrations (`btree_gist`, `outbox_events`, `users`, `departments`, `doctor_profiles`, `doctor_schedules`, `doctor_leaves`, `patients`, `appointments`, `doctor_daily_counters`), `sqlc.yaml`, Clerk + RBAC + active-status check, Admin staff/departments, Doctor schedules/leaves (with row lock & `needs_reassignment` handling), Walk-in & self-booking (future/shift/leave checks, **exclusion constraint**, idempotency keys), check-in tokens, doctor cancellation, **basic Outbox Relay worker** (`FOR UPDATE SKIP LOCKED` + `asynq.TaskID` dedup). | Overlapping booking, schedule-edit conflict, and leave-vs-booking concurrency tests pass under `go test -race`; outbox events drain cleanly without piling up. |
+| **Milestone 2: Clinical Records** | `vitals`, `consultations`, `consultation_addendums`, `prescriptions`, `prescription_items`. Nurse `TriagePatientDTO`, `start-vitals`, optimistic-locked vitals, `ready-for-doctor`, Doctor current/completed-visit-only history check, consultation completion (locks record & writes Rx outbox event). | Nurse `403`, unrelated/cancelled-only doctor `403`, and `ADMIN` `403` history privacy tests pass. |
+| **Milestone 3: Pharmacy & Batch Inventory** | `medicines`, `medicine_batches`, `dispense_records`. Catalog CRUD, batch restocking, `expiry_date` & `reorder_level` alerts, decoupled `mark-external`, **locked prescription → items (`medicine_id, id`) → FEFO batches (`expiry_date, id`) dispensing**. | Parallel different-idempotency-key double-dispensing & opposite-order deadlock tests pass (`stock >= 0`, `dispensed_qty <= prescribed_qty`). |
+| **Milestone 4: Emails, Live Updates & Hardening** | Full Asynq email handlers with Resend `Idempotency-Key` (`outbox_event_id`) — booking, 24h reminder, reschedule, doctor cancel, post-visit Rx, daily low-stock digest, EOD `NO_SHOW` cleanup — Redis Pub/Sub + **SSE live queue** (with reconnect `/queue/live` reload), `audit_logs` query API, full Testcontainers `-race` suite, `k6` load testing. | Stale-reminder, duplicate-email retry, and outbox-crash tests pass; `k6` `p50`/`p95`/`p99` benchmarks documented in `README.md`. |
 
 ---
 
