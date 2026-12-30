@@ -1,4 +1,4 @@
-# Tasker
+# HMS
 
 A production-ready monorepo template for building scalable web applications with Go backend and TypeScript frontend. Built with modern best practices, clean architecture, and comprehensive tooling.
 
@@ -18,7 +18,7 @@ A production-ready monorepo template for building scalable web applications with
 ## Project Structure
 
 ```
-Tasker/
+HMS/
 ├── apps/backend/          # Go backend application
 ├── packages/         # Frontend packages (React, Vue, etc.)
 ├── package.json      # Monorepo configuration
@@ -39,8 +39,8 @@ Tasker/
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/rashiiiicodess/Tasker.git
-cd Tasker
+git clone https://github.com/rashiiiicodess/HMS.git
+cd HMS
 ```
 
 2. Install dependencies:
@@ -100,14 +100,14 @@ bun lint               # Lint all packages
 
 ### Environment Variables
 
-The backend uses environment variables prefixed with `TASKER_`. Key variables include:
+The backend uses environment variables prefixed with `HMS_`. Key variables include:
 
-- `TASKER_DATABASE_*` - PostgreSQL connection settings
-- `TASKER_SERVER_*` - Server configuration
-- `TASKER_AUTH_*` - Authentication settings
-- `TASKER_REDIS_*` - Redis connection
-- `TASKER_EMAIL_*` - Email service configuration
-- `TASKER_OBSERVABILITY_*` - Monitoring settings
+- `HMS_DATABASE_*` - PostgreSQL connection settings
+- `HMS_SERVER_*` - Server configuration
+- `HMS_AUTH_*` - Authentication settings
+- `HMS_REDIS_*` - Redis connection
+- `HMS_EMAIL_*` - Email service configuration
+- `HMS_OBSERVABILITY_*` - Monitoring settings
 
 See `apps/backend/.env.example` for a complete list.
 

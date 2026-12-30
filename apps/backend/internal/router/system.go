@@ -1,7 +1,7 @@
 package router
 
 import (
-	"github.com/rashiiiicodess/Tasker/internal/handler"
+	"github.com/rashiiiicodess/HMS/internal/handler"
 
 	"github.com/labstack/echo/v4"
 )

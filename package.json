@@ -1,5 +1,5 @@
 {
-  "name": "tasker",
+  "name": "hms",
   "version": "1.0.0",
   "scripts": {
     "build": "turbo run build",

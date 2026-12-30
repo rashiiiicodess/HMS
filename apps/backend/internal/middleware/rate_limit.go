@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/server"
 )
 
 type RateLimitMiddleware struct {

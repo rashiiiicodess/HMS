@@ -4,9 +4,9 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/config"
-	"github.com/rashiiiicodess/Tasker/internal/database"
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/database"
+	"github.com/rashiiiicodess/HMS/internal/server"
 )
 
 // CreateTestServer creates a server instance for testing

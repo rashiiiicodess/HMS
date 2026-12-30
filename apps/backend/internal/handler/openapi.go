@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/server"
 
 	"github.com/labstack/echo/v4"
 )

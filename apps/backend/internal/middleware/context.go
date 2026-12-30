@@ -6,8 +6,8 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/newrelic/go-agent/v3/newrelic"
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/logger"
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/logger"
+	"github.com/rashiiiicodess/HMS/internal/server"
 )
 
 const (

@@ -5,10 +5,10 @@ import (
 
 	"github.com/labstack/echo/v4"
 	echoMiddleware "github.com/labstack/echo/v4/middleware"
-	"github.com/rashiiiicodess/Tasker/internal/handler"
-	"github.com/rashiiiicodess/Tasker/internal/middleware"
-	"github.com/rashiiiicodess/Tasker/internal/server"
-	"github.com/rashiiiicodess/Tasker/internal/service"
+	"github.com/rashiiiicodess/HMS/internal/handler"
+	"github.com/rashiiiicodess/HMS/internal/middleware"
+	"github.com/rashiiiicodess/HMS/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/service"
 	"golang.org/x/time/rate"
 )
 

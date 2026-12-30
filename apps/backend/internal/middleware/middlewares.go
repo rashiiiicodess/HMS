@@ -2,7 +2,7 @@ package middleware
 
 import (
 	"github.com/newrelic/go-agent/v3/newrelic"
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/server"
 )
 
 type Middlewares struct {

@@ -1,4 +1,4 @@
-module github.com/rashiiiicodess/Tasker
+module github.com/rashiiiicodess/HMS
 
 go 1.24.5
 

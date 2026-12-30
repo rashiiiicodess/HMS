@@ -7,8 +7,8 @@ import (
 
 	"github.com/hibiken/asynq"
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/config"
-	"github.com/rashiiiicodess/Tasker/internal/lib/email"
+	"github.com/rashiiiicodess/HMS/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/lib/email"
 )
 
 var emailClient *email.Client

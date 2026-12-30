@@ -8,14 +8,14 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/rashiiiicodess/Tasker/internal/config"
-	"github.com/rashiiiicodess/Tasker/internal/database"
-	"github.com/rashiiiicodess/Tasker/internal/handler"
-	"github.com/rashiiiicodess/Tasker/internal/logger"
-	"github.com/rashiiiicodess/Tasker/internal/repository"
-	"github.com/rashiiiicodess/Tasker/internal/router"
-	"github.com/rashiiiicodess/Tasker/internal/server"
-	"github.com/rashiiiicodess/Tasker/internal/service"
+	"github.com/rashiiiicodess/HMS/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/database"
+	"github.com/rashiiiicodess/HMS/internal/handler"
+	"github.com/rashiiiicodess/HMS/internal/logger"
+	"github.com/rashiiiicodess/HMS/internal/repository"
+	"github.com/rashiiiicodess/HMS/internal/router"
+	"github.com/rashiiiicodess/HMS/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/service"
 )
 
 const DefaultContextTimeout = 30

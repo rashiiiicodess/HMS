@@ -1,9 +1,9 @@
 package service
 
 import (
-	"github.com/rashiiiicodess/Tasker/internal/lib/job"
-	"github.com/rashiiiicodess/Tasker/internal/repository"
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/lib/job"
+	"github.com/rashiiiicodess/HMS/internal/repository"
+	"github.com/rashiiiicodess/HMS/internal/server"
 )
 
 type Services struct {

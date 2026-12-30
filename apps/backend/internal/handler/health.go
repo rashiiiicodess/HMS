@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/rashiiiicodess/Tasker/internal/middleware"
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/middleware"
+	"github.com/rashiiiicodess/HMS/internal/server"
 
 	"github.com/labstack/echo/v4"
 )

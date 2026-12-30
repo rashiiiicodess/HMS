@@ -1,8 +1,8 @@
 package handler
 
 import (
-	"github.com/rashiiiicodess/Tasker/internal/server"
-	"github.com/rashiiiicodess/Tasker/internal/service"
+	"github.com/rashiiiicodess/HMS/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/service"
 )
 
 type Handlers struct {

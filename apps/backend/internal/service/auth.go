@@ -1,7 +1,7 @@
 package service
 
 import (
-	"github.com/rashiiiicodess/Tasker/internal/server"
+	"github.com/rashiiiicodess/HMS/internal/server"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 )

@@ -8,7 +8,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/resend/resend-go/v2"
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/config"
 )
 
 type Client struct {

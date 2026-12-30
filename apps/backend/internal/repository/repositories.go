@@ -1,6 +1,6 @@
 package repository
 
-import "github.com/rashiiiicodess/Tasker/internal/server"
+import "github.com/rashiiiicodess/HMS/internal/server"
 
 type Repositories struct{}
 

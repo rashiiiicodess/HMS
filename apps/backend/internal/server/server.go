@@ -10,10 +10,10 @@ import (
 	"github.com/newrelic/go-agent/v3/integrations/nrredis-v9"
 	"github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/config"
-	"github.com/rashiiiicodess/Tasker/internal/database"
-	"github.com/rashiiiicodess/Tasker/internal/lib/job"
-	loggerPkg "github.com/rashiiiicodess/Tasker/internal/logger"
+	"github.com/rashiiiicodess/HMS/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/database"
+	"github.com/rashiiiicodess/HMS/internal/lib/job"
+	loggerPkg "github.com/rashiiiicodess/HMS/internal/logger"
 )
 
 type Server struct {

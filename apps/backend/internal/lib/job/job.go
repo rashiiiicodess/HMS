@@ -3,7 +3,7 @@ package job
 import (
 	"github.com/hibiken/asynq"
 	"github.com/rs/zerolog"
-	"github.com/rashiiiicodess/Tasker/internal/config"
+	"github.com/rashiiiicodess/HMS/internal/config"
 )
 
 type JobService struct {
