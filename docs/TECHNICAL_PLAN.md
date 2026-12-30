@@ -212,8 +212,8 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 | :--- | :--- | :--- | :--- |
 | `GET` | `/doctors` | Any active user | List doctors (filterable by `department_id`, active only) |
 | `POST` | `/admin/doctors/:id/schedules` | `ADMIN` | Lock doctor row (`FOR UPDATE`), configure shift window (`start_time`, `end_time`, `slot_duration_min`, `buffer_min`, `walk_in_buffer`) |
-| `PATCH` | `/admin/doctors/:id/schedules/:scheduleId` | `ADMIN` | Lock doctor row (`FOR UPDATE`); reject with `409 Conflict` if existing active bookings fall outside the new hours (must be explicitly cancelled/rescheduled first) |
-| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`), add leave range; auto-cancel overlapping `BOOKED` appointments via outbox, flag arrived `LATE`/`CHECKED_IN`/`IN_VITALS` patients for reception reassignment, allow `IN_CONSULTATION` to finish |
+| `PATCH` | `/admin/doctors/:id/schedules/:scheduleId` | `ADMIN` | Lock the doctor row, and reject the change if future bookings fall outside the new hours. Booking also verifies the slot is in the future and within the schedule. |
+| `POST` | `/admin/doctors/:id/leaves` | `ADMIN` | Lock doctor row (`FOR UPDATE`), add leave range; cancel affected `BOOKED` appointments. If any patient is `LATE`, `CHECKED_IN` or `IN_VITALS`, return them to reception for reassignment or cancellation before the leave is saved. |
 | `GET` | `/doctors/:id/availability?date=YYYY-MM-DD` | Any active user | Returns computed capacity slots (free/booked/blocked) in hospital timezone |
 
 ### 5.5 Patient Registration & Demographics
@@ -304,17 +304,14 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
   ```
   - **Booking / Reschedule:** Locks doctor row → validates `slot_start > NOW()`, slot falls inside an active `doctor_schedules` shift (in hospital timezone), and no overlapping `doctor_leaves` row exists → inserts/updates appointment.
   - **Schedule Edit (`PATCH /schedules/:scheduleId`):** Locks doctor row → checks whether any active future appointments fall outside the new shift hours; if so, **rejects with `409 Conflict`** returning the affected appointment IDs so Admin handles them explicitly before shrinking hours.
-  - **Add Leave (including same-day leave):** Locks doctor row → inserts `doctor_leaves` row → handles overlapping appointments by status:
-    - `BOOKED`: atomically cancelled (`CANCELLED_BY_DOCTOR`) + cancellation email outbox event.
-    - `LATE`, `CHECKED_IN`, `IN_VITALS`: **not silently cancelled** — flagged with `needs_reassignment = true` and broadcast via SSE so Receptionist can reassign them to another doctor in the same department (or cancel after speaking with them).
-    - `IN_CONSULTATION`: left untouched so the doctor finishes the active visit.
+  - **Add Leave (including same-day leave):** Locks doctor row → cancel affected `BOOKED` appointments. If any patient is `LATE`, `CHECKED_IN` or `IN_VITALS`, return them to reception for reassignment or cancellation before the leave is saved. `IN_CONSULTATION` visits are left untouched so the doctor finishes the active consultation.
 
 ### Challenge 4: Double Dispensing, Negative Stock & Lock-Order Deadlocks
 - **Problem:** Two different pharmacists using **different `Idempotency-Key`s** dispense the same prescription simultaneously—or two prescriptions listing the same medicines in opposite order (`[A, B]` vs `[B, A]`) lock batches in opposite order and **deadlock**.
 - **Solution:** Enforce strict **global lock ordering** inside a single PostgreSQL transaction:
   1. Lock the prescription row: `SELECT id, status FROM prescriptions WHERE id = $1 FOR UPDATE;`
      - Reject with `409 Conflict` if `status IN ('DISPENSED', 'FULFILLED_EXTERNALLY')`.
-  2. Lock the requested prescription items sorted by **`medicine_id ASC, id ASC`**:
+  2. Lock prescription items `ORDER BY medicine_id, id`, and batches `ORDER BY expiry_date, id`:
      ```sql
      SELECT id, medicine_id, prescribed_qty, dispensed_qty
      FROM prescription_items
@@ -371,7 +368,7 @@ Base path: `/api/v1` · Auth: `Authorization: Bearer <clerk_jwt>` (except `/heal
 
 | Milestone | Scope | Exit Criteria |
 | :--- | :--- | :--- |
-| **Milestone 1: Auth, Schedules, Booking & Basic Outbox Relay** | `tern` migrations (`btree_gist`, `outbox_events`, `users`, `departments`, `doctor_profiles`, `doctor_schedules`, `doctor_leaves`, `patients`, `appointments`, `doctor_daily_counters`), `sqlc.yaml`, Clerk + RBAC + active-status check, Admin staff/departments, Doctor schedules/leaves (with row lock & `needs_reassignment` handling), Walk-in & self-booking (future/shift/leave checks, **exclusion constraint**, idempotency keys), check-in tokens, doctor cancellation, **basic Outbox Relay worker** (`FOR UPDATE SKIP LOCKED` + `asynq.TaskID` dedup). | Overlapping booking, schedule-edit conflict, and leave-vs-booking concurrency tests pass under `go test -race`; outbox events drain cleanly without piling up. |
+| **Milestone 1: Auth, Schedules, Booking & Basic Outbox Relay** | `tern` migrations (`btree_gist`, `outbox_events`, `users`, `departments`, `doctor_profiles`, `doctor_schedules`, `doctor_leaves`, `patients`, `appointments`, `doctor_daily_counters`), `sqlc.yaml`, Clerk + RBAC + active-status check, Admin staff/departments, Doctor schedules/leaves (with row lock & arrived-patient check before saving leave), Walk-in & self-booking (future/shift/leave checks, **exclusion constraint**, idempotency keys), check-in tokens, doctor cancellation. Basic outbox relay with `FOR UPDATE SKIP LOCKED`, so events are delivered from the first release. | Overlapping booking, schedule-edit conflict, and leave-vs-booking concurrency tests pass under `go test -race`; outbox events drain cleanly without piling up. |
 | **Milestone 2: Clinical Records** | `vitals`, `consultations`, `consultation_addendums`, `prescriptions`, `prescription_items`. Nurse `TriagePatientDTO`, `start-vitals`, optimistic-locked vitals, `ready-for-doctor`, Doctor current/completed-visit-only history check, consultation completion (locks record & writes Rx outbox event). | Nurse `403`, unrelated/cancelled-only doctor `403`, and `ADMIN` `403` history privacy tests pass. |
 | **Milestone 3: Pharmacy & Batch Inventory** | `medicines`, `medicine_batches`, `dispense_records`. Catalog CRUD, batch restocking, `expiry_date` & `reorder_level` alerts, decoupled `mark-external`, **locked prescription → items (`medicine_id, id`) → FEFO batches (`expiry_date, id`) dispensing**. | Parallel different-idempotency-key double-dispensing & opposite-order deadlock tests pass (`stock >= 0`, `dispensed_qty <= prescribed_qty`). |
 | **Milestone 4: Emails, Live Updates & Hardening** | Full Asynq email handlers with Resend `Idempotency-Key` (`outbox_event_id`) — booking, 24h reminder, reschedule, doctor cancel, post-visit Rx, daily low-stock digest, EOD `NO_SHOW` cleanup — Redis Pub/Sub + **SSE live queue** (with reconnect `/queue/live` reload), `audit_logs` query API, full Testcontainers `-race` suite, `k6` load testing. | Stale-reminder, duplicate-email retry, and outbox-crash tests pass; `k6` `p50`/`p95`/`p99` benchmarks documented in `README.md`. |
